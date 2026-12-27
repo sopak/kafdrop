@@ -3,8 +3,15 @@ server:
   servlet:
     context-path: /
   error:
+    path: /error
     whitelabel:
       enabled: false
+  ssl:
+    key-store-type: ${SSL_KEY_STORE_TYPE:PKCS12}
+    key-store: ${SSL_KEY_STORE:}
+    key-store-password: ${SSL_KEY_STORE_PASSWORD:}
+    key-alias: ${SSL_KEY_ALIAS:}
+    enabled: ${SSL_ENABLED:false}
 
 spring:
   jmx:
@@ -13,7 +20,12 @@ spring:
   jackson:
     deserialization:
       fail_on_unknown_properties: false
-      read_unknown_enum_values_as_null: true
+    datatype:
+      enum:
+        read_unknown_enum_values_as_null: true
+
+springdoc:
+  enable-kotlin: false # Kafdrop does not use Kotlin; enabling it causes #803
 
 management:
   endpoints:
@@ -28,7 +40,6 @@ kafdrop.monitor:
 
 kafka:
   brokerConnect: localhost:9092
-  isSecured: false
   saslMechanism: "PLAIN"
   securityProtocol: "SASL_PLAINTEXT"
   truststoreFile: "${KAFKA_TRUSTSTORE_FILE:kafka.truststore.jks}"

@@ -18,32 +18,37 @@
 
 package kafdrop;
 
-import com.google.common.base.*;
-import io.undertow.server.*;
-import io.undertow.websockets.jsr.*;
-import kafdrop.config.ini.*;
-import org.slf4j.*;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import kafdrop.config.ini.IniFilePropertySource;
+import kafdrop.config.ini.IniFileReader;
+import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
-import org.springframework.boot.Banner.*;
-import org.springframework.boot.autoconfigure.*;
-import org.springframework.boot.builder.*;
-import org.springframework.boot.context.event.*;
-import org.springframework.boot.web.embedded.undertow.*;
-import org.springframework.boot.web.server.*;
-import org.springframework.context.*;
-import org.springframework.context.annotation.*;
-import org.springframework.core.*;
-import org.springframework.core.env.*;
-import org.springframework.web.servlet.config.annotation.*;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.Banner.Mode;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.context.event.ApplicationEnvironmentPreparedEvent;
+import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.context.ApplicationListener;
+import org.springframework.context.annotation.Bean;
+import org.springframework.core.Ordered;
+import org.springframework.core.env.Environment;
 
-import java.io.*;
-import java.nio.charset.*;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.Objects;
-import java.util.stream.*;
+import java.util.stream.Stream;
 
 @SpringBootApplication
 public class Kafdrop {
-  private final static Logger LOG = LoggerFactory.getLogger(Kafdrop.class);
+  private static final Logger LOG = LoggerFactory.getLogger(Kafdrop.class);
 
   public static void main(String[] args) {
     createApplicationBuilder()
@@ -54,32 +59,30 @@ public class Kafdrop {
     return new SpringApplicationBuilder(Kafdrop.class)
       .bannerMode(Mode.OFF)
       .listeners(new EnvironmentSetupListener(),
-              new LoggingConfigurationListener());
+        new LoggingConfigurationListener());
   }
 
   @Bean
-  public WebServerFactoryCustomizer<UndertowServletWebServerFactory> deploymentCustomizer() {
-    return factory -> {
-      final UndertowDeploymentInfoCustomizer customizer = deploymentInfo -> {
-        var inf = new WebSocketDeploymentInfo();
-        inf.setBuffers(new DefaultByteBufferPool(false, 64));
-        deploymentInfo.addServletContextAttribute(WebSocketDeploymentInfo.ATTRIBUTE_NAME, inf);
-      };
-      factory.addDeploymentInfoCustomizers(customizer);
-    };
-  }
-
-  @Bean
-  public WebMvcConfigurer webConfig() {
-    return new WebMvcConfigurer() {
+  public FilterRegistrationBean<OncePerRequestFilter> blockTrackFilter() {
+    FilterRegistrationBean<OncePerRequestFilter> registration = new FilterRegistrationBean<>();
+    registration.setOrder(Ordered.HIGHEST_PRECEDENCE);
+    registration.setFilter(new OncePerRequestFilter() {
       @Override
-      public void configureContentNegotiation(ContentNegotiationConfigurer configurer) {
-        configurer.favorPathExtension(false);
+      protected void doFilterInternal(@NonNull HttpServletRequest request, @NonNull HttpServletResponse response,
+                                      @NonNull FilterChain filterChain) throws ServletException, IOException {
+        String method = request.getMethod();
+        if ("TRACK".equals(method)) {
+          response.sendError(HttpServletResponse.SC_METHOD_NOT_ALLOWED, "TRACK method is not allowed");
+          return;
+        }
+        filterChain.doFilter(request, response);
       }
-    };
+    });
+    return registration;
   }
 
-  private static final class LoggingConfigurationListener implements ApplicationListener<ApplicationEnvironmentPreparedEvent>, Ordered {
+  private static final class LoggingConfigurationListener
+    implements ApplicationListener<ApplicationEnvironmentPreparedEvent>, Ordered {
     private static final String PROP_LOGGING_FILE = "logging.file";
     private static final String PROP_LOGGER = "LOGGER";
     private static final String PROP_SPRING_BOOT_LOG_LEVEL = "logging.level.org.springframework.boot";
@@ -99,18 +102,18 @@ public class Kafdrop {
         try {
           System.setProperty("logging.dir", new File(loggingFile).getParent());
         } catch (Exception ex) {
-          System.err.println("Unable to set up logging.dir from logging.file " + loggingFile + ": " +
-                                 Throwables.getStackTraceAsString(ex));
+          LOG.error("Unable to set up logging.dir from logging.file {}", loggingFile, ex);
         }
       }
       if (environment.containsProperty("debug") &&
-          !"false".equalsIgnoreCase(environment.getProperty("debug", String.class))) {
+        !"false".equalsIgnoreCase(environment.getProperty("debug", String.class))) {
         System.setProperty(PROP_SPRING_BOOT_LOG_LEVEL, "DEBUG");
       }
     }
   }
 
-  private static final class EnvironmentSetupListener implements ApplicationListener<ApplicationEnvironmentPreparedEvent>, Ordered {
+  private static final class EnvironmentSetupListener
+    implements ApplicationListener<ApplicationEnvironmentPreparedEvent>, Ordered {
     private static final String SM_CONFIG_DIR = "sm.config.dir";
     private static final String CONFIG_SUFFIX = "-config.ini";
 
@@ -125,27 +128,15 @@ public class Kafdrop {
 
       LOG.info("Initializing JAAS config");
       final String env = environment.getProperty("kafka.env");
-      final boolean isSecured = environment.getProperty("kafka.isSecured", Boolean.class);
-      LOG.info("env: {} .isSecured kafka: {}", env, isSecured);
-      if (isSecured && Strings.isNullOrEmpty(env)) {
-        throw new IllegalArgumentException("Value of 'env' cannot be null if connecting to secured kafka.");
-      }
-
       LOG.info("Env: {}", env);
       String path;
 
-      if (isSecured) {
-        path = environment.getProperty("user.dir") + "/kaas_" + env.toLowerCase() + "_jaas.conf";
-        LOG.info("PATH: {}", path);
-        System.setProperty("java.security.auth.login.config", path);
-      }
-
       if (environment.containsProperty(SM_CONFIG_DIR)) {
         Stream.of("kafdrop", "global")
-            .map(name -> readProperties(environment, name))
-            .filter(Objects::nonNull)
-            .forEach(iniPropSource -> environment.getPropertySources()
-                .addBefore("applicationConfigurationProperties", iniPropSource));
+          .map(name -> readProperties(environment, name))
+          .filter(Objects::nonNull)
+          .forEach(iniPropSource -> environment.getPropertySources()
+            .addBefore("applicationConfigurationProperties", iniPropSource));
       }
     }
 
